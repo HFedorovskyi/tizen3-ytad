@@ -1,12 +1,17 @@
 var dgram = require('dgram');
+var net = require('net');
 var fs = require('fs');
 
 var DIR = process.env.YTAD_DIR || '/opt/usr/home/owner/ytad';
 var BF = process.env.YTAD_HOSTS || DIR + '/hosts';
 var HF = process.env.YTAD_HIJACK || DIR + '/hijack';
 var LOG = '/tmp/dnsd.log';
-var UP = process.env.YTAD_DNS_UP || '8.8.8.8';
+// Upstream goes over TCP on purpose: the redirect below DNATs every outgoing
+// packet with --dport 53 to 127.0.0.1:53, and this box has no xt_owner match,
+// so a UDP upstream would be redirected back into this process and loop.
+var UP = (process.env.YTAD_DNS_UP || '8.8.8.8').split(',');
 var UPPORT = 53;
+var UPTO = 1500;
 var LPORT = Number(process.env.DNS_PORT || 53);
 
 var blk = [];
@@ -112,13 +117,65 @@ function answer(p, q, ip) {
   return r.slice(0, n);
 }
 
+// /tmp is tmpfs, so an unbounded log eats RAM and drags sdbd down. Keep it
+// capped, and collapse identical lines that repeat in a burst.
+var LOGMAX = Number(process.env.YTAD_LOG_MAX || 262144);
+var lsize = 0;
+try { lsize = fs.statSync(LOG).size; } catch (e) { lsize = 0; }
+var llast = '', lrep = 0;
+
 function logline(s) {
-  try { fs.appendFileSync(LOG, Math.floor(Date.now() / 1000) + ' ' + s + '\n'); } catch (e) {}
+  var now = Math.floor(Date.now() / 1000);
+  if (s === llast) {
+    lrep++;
+    if (lrep % 100 !== 0) return;
+  } else {
+    llast = s;
+    lrep = 0;
+  }
+  var line = now + ' ' + s + (lrep ? ' x' + (lrep + 1) : '') + '\n';
+  if (lsize + line.length > LOGMAX) {
+    try { fs.writeFileSync(LOG, ''); lsize = 0; } catch (e) {}
+  }
+  try { fs.appendFileSync(LOG, line); lsize += line.length; } catch (e) {}
 }
 
 var srv = dgram.createSocket('udp4');
-var up = dgram.createSocket('udp4');
-var pend = {};
+
+function forward(m, addr, port, idx) {
+  if (idx >= UP.length) { logline('UPFAIL ' + m.length); return; }
+  var host = UP[idx].replace(/^\s+|\s+$/g, '');
+  if (!host) return forward(m, addr, port, idx + 1);
+  var frame = new Buffer(m.length + 2);
+  frame[0] = (m.length >> 8) & 0xff;
+  frame[1] = m.length & 0xff;
+  m.copy(frame, 2);
+  var done = false;
+  var acc = new Buffer(0);
+  var sock = net.connect({ host: host, port: UPPORT });
+  var finish = function (ok) {
+    if (done) return;
+    done = true;
+    clearTimeout(timer);
+    try { sock.destroy(); } catch (e) {}
+    if (!ok) forward(m, addr, port, idx + 1);
+  };
+  var timer = setTimeout(function () { finish(false); }, UPTO);
+  sock.on('connect', function () { try { sock.write(frame); } catch (e) { finish(false); } });
+  sock.on('data', function (d) {
+    if (done) return;
+    acc = Buffer.concat([acc, d]);
+    if (acc.length < 2) return;
+    var len = (acc[0] << 8) | acc[1];
+    if (acc.length < len + 2) return;
+    done = true;
+    clearTimeout(timer);
+    try { srv.send(acc, 2, len, port, addr); } catch (e) {}
+    try { sock.destroy(); } catch (e) {}
+  });
+  sock.on('error', function () { finish(false); });
+  sock.on('close', function () { finish(false); });
+}
 
 srv.on('message', function (m, r) {
   var q = null;
@@ -137,25 +194,7 @@ srv.on('message', function (m, r) {
     try { srv.send(rh, 0, rh.length, r.port, r.address); } catch (e) {}
     return;
   }
-  var id = (m[0] << 8) | m[1];
-  var k = id + ':' + r.port;
-  pend[k] = { a: r.address, p: r.port, t: Date.now() };
-  try { up.send(m, 0, m.length, UPPORT, UP); } catch (e) {}
-  var now = Date.now();
-  for (var kk in pend) if (now - pend[kk].t > 6000) delete pend[kk];
-});
-
-up.on('message', function (m) {
-  if (m.length < 12) return;
-  var id = (m[0] << 8) | m[1];
-  for (var kk in pend) {
-    var parts = kk.split(':');
-    if (Number(parts[0]) === id) {
-      try { srv.send(m, 0, m.length, pend[kk].p, pend[kk].a); } catch (e) {}
-      delete pend[kk];
-      return;
-    }
-  }
+  forward(m, r.address, r.port, 0);
 });
 
 srv.on('error', function (e) { logline('ERR ' + e.message); process.exit(1); });

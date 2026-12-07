@@ -10,13 +10,15 @@ Requires the [tizen3-root](https://github.com/HFedorovskyi/tizen3-root) injector
 ## What happens on the TV
 
 1. `/etc/hosts` (a bind mount of `$Y/hosts`) pins `www.youtube.com`, `youtubei.googleapis.com`, `c.youtube.com` and `redirector.googlevideo.com` to `0.0.0.0`, which is loopback. Resolution works even before the DNS proxy is up.
-2. `dnsd.js` listens on `127.0.0.1:53`; `iptables -t nat` redirects the gateway's UDP/53 to it. The same service answers with sinkhole addresses for Samsung telemetry and OTA hosts (list in `tv/hosts`).
+2. `dnsd.js` receives redirected UDP DNS queries and forwards unpinned names over TCP to the gateway, with `8.8.8.8` as a fallback. Using TCP keeps forwarded queries out of the UDP redirect. The service also answers with sinkhole addresses for Samsung telemetry and OTA hosts (list in `tv/hosts`).
 3. `srv.js` listens on `127.0.0.1:443`, terminates TLS with a leaf signed by a local CA and proxies to the real Google backend over DoH. In responses:
    - `adPlacements`, `playerAds`, `adSlots`, `adSlotRenderer`, `promoted*` and friends are removed from JSON;
-   - the `/youtubei/v1/player` request is rewritten to the WEB client (without `authorization`), because TVHTML5 delivers ads through SSDAI straight inside the stream;
+   - the `/youtubei/v1/player` request is rewritten to the MWEB client (without `authorization`), because TVHTML5 delivers ads through SSDAI straight inside the stream;
    - `onesie /initplayback` answers 503 so the player falls back to a regular player call;
    - `alt-svc` is stripped and UDP/443 + UDP/80 are dropped, otherwise Chromium switches to HTTP/3 and bypasses the proxy.
 4. `10-ytad.sh` (a boot hook from tizenroot) sets up the bind mounts, starts both daemons, installs the DNAT/DROP rules and restarts YouTube if it started before the stack was ready.
+
+The player connects directly to the CDN for video and audio. Keeping `rrN---sn-*.googlevideo.com` out of the DNS pins and TLS proxy avoids re-encryption on the TV during playback startup and seeking.
 
 ## Install
 

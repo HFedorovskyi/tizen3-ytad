@@ -44,7 +44,10 @@ mkdir -p "$BASE/share/xwalk_cert" 2>/dev/null
 
 # 4. daemons (respawn loops)
 if ! ps -ef | grep -q '[d]nsd\.js'; then
-  ( while true; do node -e "eval(require('fs').readFileSync('$Y/dnsd.js','utf8'))" >>/tmp/dnsd.err 2>&1; sleep 1; done & )
+  dns_upstream=$GW
+  [ "$GW" = 8.8.8.8 ] || dns_upstream="$GW,8.8.8.8"
+  ( export YTAD_DNS_UP="${YTAD_DNS_UP:-$dns_upstream}"
+    while true; do node -e "eval(require('fs').readFileSync('$Y/dnsd.js','utf8'))" >>/tmp/dnsd.err 2>&1; sleep 1; done & )
   say "start dnsd"
 fi
 if ! ps -ef | grep -q '[s]rv\.js'; then

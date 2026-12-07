@@ -1,5 +1,7 @@
 # host <ip> - answers from dnsd.js (suffix match, covers *.host).
 # 0.0.0.0 is loopback, where srv.js listens on 443.
+# Media hosts (*.googlevideo.com) are NOT listed on purpose: proxying the whole
+# video stream through srv.js made playback start and seeking stall.
 www.youtube.com 0.0.0.0
 youtubei.googleapis.com 0.0.0.0
 c.youtube.com 0.0.0.0
