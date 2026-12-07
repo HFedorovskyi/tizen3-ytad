@@ -164,9 +164,13 @@ for p in $(ps -ef | awk '/[s]rv\\.js|[d]nsd\\.js/{print $2}'); do
   cl=$(tr '\\0' ' ' < /proc/$pp/cmdline 2>/dev/null)
   case "$cl" in /bin/sh*) kill -9 $pp 2>/dev/null;; esac
 done
-for r in $(iptables -t nat -S OUTPUT 2>/dev/null | grep -- '--dport 53' | grep -o '\\-d [0-9.]*'); do
-  set -- $r
-  iptables -t nat -D OUTPUT -p udp -d "$2" --dport 53 -j DNAT --to-destination 127.0.0.1:53 2>/dev/null
+iptables -t nat -D OUTPUT -p udp --dport 53 -j DNAT --to-destination 127.0.0.1:53 2>/dev/null
+for addr in $(iptables -t nat -S OUTPUT 2>/dev/null | awk '
+  / -p udp / && / --dport 53 / && / -j DNAT --to-destination 127[.]0[.]0[.]1:53$/ {
+    for (i = 1; i < NF; i++) if ($i == "-d") print $(i + 1)
+  }
+'); do
+  iptables -t nat -D OUTPUT -p udp -d "$addr" --dport 53 -j DNAT --to-destination 127.0.0.1:53 2>/dev/null
 done
 iptables -t nat -D OUTPUT -p tcp -d 203.0.113.7 --dport 443 -j DNAT --to-destination 127.0.0.1:443 2>/dev/null
 iptables -D OUTPUT -p udp --dport 443 -j DROP 2>/dev/null
